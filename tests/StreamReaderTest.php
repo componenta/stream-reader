@@ -359,3 +359,156 @@ test('already classified errors are not wrapped again', function (): void {
         Assert::assertSame($cause,$error);
     }
 });
+
+test('lines yield complete delimiters from short reads before requesting more bytes', function (StreamReadMode $mode): void {
+    $reads = 0;
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(3);
+    $stream->expects($mode === StreamReadMode::Consume ? $this->never() : $this->once())->method('rewind');
+    $stream->expects($mode === StreamReadMode::Consume ? $this->never() : $this->once())->method('seek')->with(3);
+    $stream->expects($this->never())->method('close');
+    $stream->method('eof')->willReturnCallback(static function () use (&$reads): bool { return $reads === 3; });
+    $stream->method('read')->willReturnCallback(static function (int $length) use (&$reads): string {
+        Assert::assertLessThanOrEqual(65536, $length);
+        return ["one\n", "two\r", "\nlast"][$reads++];
+    });
+
+    $iterator = StreamReader::readLines($stream, mode: $mode);
+    Assert::assertSame(0, $reads);
+    Assert::assertSame("one\n", $iterator->current());
+    Assert::assertSame(1, $reads);
+    $iterator->next();
+    Assert::assertSame("two\r\n", $iterator->current());
+    Assert::assertSame(3, $reads);
+    $iterator->next();
+    Assert::assertSame('last', $iterator->current());
+    $iterator->next();
+    Assert::assertFalse($iterator->valid());
+})->with('stream modes');
+
+test('a line limit fails immediately on a short read without requesting the next block', function (): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(false);
+    $stream->method('eof')->willReturn(false);
+    $stream->expects($this->once())->method('read')->willReturn('abcd');
+    $this->expectException(StreamLineSizeLimitException::class);
+    StreamReader::readLines($stream, maxLineBytes: 3)->rewind();
+});
+
+test('a completed line is delivered before an error from a later short read', function (): void {
+    $cause = new RuntimeException('later read failed');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(2);
+    $stream->method('eof')->willReturn(false);
+    $stream->expects($this->once())->method('seek')->with(2);
+    $reads = 0;
+    $stream->expects($this->exactly(2))->method('read')->willReturnCallback(static function () use (&$reads, $cause): string {
+        if ($reads++ === 0) {
+            return "first\n";
+        }
+        throw $cause;
+    });
+    $iterator = StreamReader::readLines($stream);
+    Assert::assertSame("first\n", $iterator->current());
+    try {
+        $iterator->next();
+        Assert::fail('Expected the subsequent read failure.');
+    } catch (StreamReadException $error) {
+        Assert::assertSame($cause, $error->getPrevious());
+    }
+    Assert::assertFalse($iterator->valid());
+});
+
+test('lazy restoration failures surface on generator exhaustion and destruction', function (string $method, string $finish): void {
+    $cause = new RuntimeException('restore failed');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(2);
+    $stream->method('eof')->willReturnOnConsecutiveCalls(false, true);
+    $stream->method('read')->willReturn("a\n");
+    $stream->expects($this->once())->method('seek')->with(2)->willThrowException($cause);
+    $stream->expects($this->never())->method('close');
+    $iterator = $method === 'chunks' ? StreamReader::readChunks($stream, 2) : StreamReader::readLines($stream);
+    Assert::assertSame("a\n", $iterator->current());
+    try {
+        if ($finish === 'destroy') {
+            unset($iterator);
+        } else {
+            $iterator->next();
+        }
+        Assert::fail('Expected restoration failure.');
+    } catch (StreamPositionRestoreException $error) {
+        Assert::assertSame($cause, $error->getPrevious());
+        Assert::assertNull($error->readFailure);
+    }
+})->with(['chunks', 'lines'])->with(['destroy', 'exhaust']);
+
+test('stream size and line limits preserve the earlier failure when restoration also fails', function (string $method): void {
+    $restore = new RuntimeException('restore failed');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(2);
+    $stream->method('eof')->willReturn(false);
+    $stream->method('read')->willReturnCallback(static fn (int $length): string => str_repeat('a', $length));
+    $stream->expects($this->once())->method('seek')->with(2)->willThrowException($restore);
+    try {
+        if ($method === 'read') {
+            StreamReader::read($stream, 3);
+        } else {
+            StreamReader::readLines($stream, maxLineBytes: 3)->rewind();
+        }
+        Assert::fail('Expected combined failure.');
+    } catch (StreamPositionRestoreException $error) {
+        Assert::assertSame($restore, $error->getPrevious());
+        if ($method === 'read') {
+            Assert::assertInstanceOf(StreamSizeLimitException::class, $error->readFailure);
+            Assert::assertSame(3, $error->readFailure->maxBytes);
+        } else {
+            Assert::assertInstanceOf(StreamLineSizeLimitException::class, $error->readFailure);
+            Assert::assertSame(3, $error->readFailure->maxLineBytes);
+        }
+    }
+})->with(['read', 'lines']);
+
+test('lazy reads process files larger than the PHP process memory limit', function (string $method): void {
+    if (!function_exists('proc_open')) {
+        $this->markTestSkipped('Subprocess support required.');
+    }
+    $path = tempnam(sys_get_temp_dir(), 'stream-reader-memory-');
+    Assert::assertIsString($path);
+    try {
+        $handle = fopen($path, 'wb');
+        Assert::assertIsResource($handle);
+        try {
+            $block = str_repeat(str_repeat('a', 1023) . "\n", 64);
+            for ($i = 0; $i < 384; $i++) {
+                Assert::assertSame(65536, fwrite($handle, $block));
+            }
+        } finally {
+            fclose($handle);
+        }
+        $process = proc_open(
+            [PHP_BINARY, __DIR__ . '/fixtures/streaming-memory.php', $path, $method],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        Assert::assertIsResource($process);
+        fclose($pipes[0]);
+        $output = stream_get_contents($pipes[1]);
+        $errors = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        Assert::assertSame(0, proc_close($process), (string) $output . (string) $errors);
+        Assert::assertSame("Bounded stream memory verified.\n", str_replace("\r\n", "\n", (string) $output));
+    } finally {
+        unlink($path);
+    }
+})->with(['chunks', 'lines']);
+

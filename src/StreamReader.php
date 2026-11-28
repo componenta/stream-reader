@@ -174,8 +174,13 @@ final class StreamReader
     /** @return \Generator<int,string,mixed,void>
      *  @throws StreamExceptionInterface
      */
-    private static function blocks(StreamInterface $stream, ?int $maxBytes, int $chunkSize, bool $complete): \Generator
-    {
+    private static function blocks(
+        StreamInterface $stream,
+        ?int $maxBytes,
+        int $chunkSize,
+        bool $complete,
+        bool $coalesce = true,
+    ): \Generator {
         $remaining = $maxBytes;
         $chunk = '';
         while (($complete || $remaining === null || $remaining > 0) && !$stream->eof()) {
@@ -191,6 +196,12 @@ final class StreamReader
                     throw new StreamSizeLimitException($maxBytes);
                 }
                 $remaining -= $count;
+            }
+            // A line reader can act on each available short read. Do not
+            // wait for a full logical block before inspecting delimiters.
+            if (!$coalesce) {
+                yield $bytes;
+                continue;
             }
             $chunk .= $bytes;
             if (strlen($chunk) === $chunkSize) {
@@ -235,7 +246,7 @@ final class StreamReader
     private static function lines(StreamInterface $stream, ?int $maxBytes, ?int $maxLineBytes): \Generator
     {
         $line = '';
-        foreach (self::blocks($stream, $maxBytes, self::READ_CHUNK_BYTES, true) as $block) {
+        foreach (self::blocks($stream, $maxBytes, self::READ_CHUNK_BYTES, true, coalesce: false) as $block) {
             $offset = 0;
             $size = strlen($block);
             while ($offset < $size) {
