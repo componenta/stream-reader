@@ -1,0 +1,361 @@
+<?php
+
+declare(strict_types=1);
+
+use Componenta\Stdlib\Exception\StreamExceptionInterface;
+use Componenta\Stdlib\Exception\StreamLineSizeLimitException;
+use Componenta\Stdlib\Exception\StreamPositionRestoreException;
+use Componenta\Stdlib\Exception\StreamReadException;
+use Componenta\Stdlib\Exception\StreamSeekException;
+use Componenta\Stdlib\Exception\StreamSizeLimitException;
+use Componenta\Stdlib\StreamReadMode;
+use Componenta\Stdlib\StreamReader;
+use GuzzleHttp\Psr7\NoSeekStream;
+use GuzzleHttp\Psr7\Utils;
+use PHPUnit\Framework\Assert;
+use Psr\Http\Message\StreamInterface;
+
+dataset('stream modes', StreamReadMode::cases());
+
+test('complete reads are binary safe and respect explicit limits', function (int $length): void {
+    $bytes = substr(str_repeat("a\0\xff", intdiv($length, 3) + 1), 0, $length);
+    $stream = Utils::streamFor($bytes);
+    $stream->seek(min(2, $length));
+    $position = $stream->tell();
+    Assert::assertSame($bytes, StreamReader::read($stream));
+    Assert::assertSame($bytes, StreamReader::read($stream, $length));
+    Assert::assertSame($bytes, StreamReader::read($stream, PHP_INT_MAX));
+    Assert::assertSame($position, $stream->tell());
+    Assert::assertTrue($stream->isReadable());
+    if ($length > 0) {
+        try {
+            StreamReader::read($stream, $length - 1);
+            Assert::fail('Expected size limit.');
+        } catch (StreamSizeLimitException $error) {
+            Assert::assertSame($length - 1, $error->maxBytes);
+            Assert::assertSame($position, $stream->tell());
+        }
+    }
+})->with([0, 1, 65535, 65536, 65537, 131073]);
+
+test('sequential modes select the correct start position and ownership', function (StreamReadMode $mode): void {
+    $stream = Utils::streamFor('abcdef');
+    $stream->seek(2);
+    Assert::assertSame($mode === StreamReadMode::Consume ? 'cd' : 'ab', StreamReader::readPrefix($stream, 2, $mode));
+    Assert::assertSame($mode === StreamReadMode::Consume ? 4 : 2, $stream->tell());
+    Assert::assertSame($mode === StreamReadMode::Consume ? 'ef' : 'abcdef', StreamReader::read($stream, mode: $mode));
+    Assert::assertSame($mode === StreamReadMode::Consume ? 6 : 2, $stream->tell());
+    Assert::assertTrue($stream->isReadable());
+})->with('stream modes');
+
+test('nonseekable streams consume from current position in auto and consume modes', function (StreamReadMode $mode): void {
+    $underlying = Utils::streamFor('abcdef');
+    $underlying->seek(2);
+    $stream = new NoSeekStream($underlying);
+    Assert::assertSame('cd', StreamReader::readPrefix($stream, 2, $mode));
+    Assert::assertSame('ef', StreamReader::read($stream, mode: $mode));
+    Assert::assertSame(6, $underlying->tell());
+    Assert::assertTrue($underlying->isReadable());
+})->with([StreamReadMode::Auto, StreamReadMode::Consume]);
+
+test('nonseekable streams reject operations requiring positioning without reading', function (string $method): void {
+    $underlying = Utils::streamFor("a\nb\n");
+    $underlying->seek(1);
+    $stream = new NoSeekStream($underlying);
+    try {
+        match ($method) {
+            'read' => StreamReader::read($stream, mode: StreamReadMode::PreservePosition),
+            'prefix' => StreamReader::readPrefix($stream, 0, StreamReadMode::PreservePosition),
+            'chunks' => iterator_to_array(StreamReader::readChunks($stream, mode: StreamReadMode::PreservePosition)),
+            'lines' => iterator_to_array(StreamReader::readLines($stream, mode: StreamReadMode::PreservePosition)),
+            'range' => StreamReader::readRange($stream, 0, 0, StreamReadMode::Consume),
+            'tail' => StreamReader::readTail($stream, 0),
+        };
+        Assert::fail('Expected a positioning failure.');
+    } catch (StreamSeekException) {
+        Assert::assertSame(1, $underlying->tell());
+    }
+})->with(['read','prefix','chunks','lines','range','tail']);
+
+test('ranges use absolute positions and handle EOF and large integer boundaries', function (int $offset, int $length): void {
+    $bytes = str_repeat("ab\0\xff", 32770) . 'end';
+    $stream = Utils::streamFor($bytes);
+    $stream->seek(2);
+    $expected = $offset >= strlen($bytes) ? '' : substr($bytes, $offset, $length);
+    Assert::assertSame($expected, StreamReader::readRange($stream, $offset, $length));
+    Assert::assertSame(2, $stream->tell());
+    Assert::assertSame($expected, StreamReader::readRange($stream, $offset, $length, StreamReadMode::Consume));
+    Assert::assertSame(min($offset, strlen($bytes)) + strlen($expected), $stream->tell());
+})->with([[0,0],[1,2],[65535,65537],[131082,10],[131083,1],[PHP_INT_MAX,PHP_INT_MAX],[1,PHP_INT_MAX]]);
+
+test('tail reads use the reported end and preserve original bytes', function (int $length): void {
+    $bytes = str_repeat("ab\0\xff", 32770) . 'end';
+    $stream = Utils::streamFor($bytes);
+    $stream->seek(2);
+    $expected = $length === 0 ? '' : substr($bytes, -min($length, strlen($bytes)));
+    Assert::assertSame($expected, StreamReader::readTail($stream, $length));
+    Assert::assertSame(2, $stream->tell());
+    Assert::assertSame($expected, StreamReader::readTail($stream, $length, StreamReadMode::Consume));
+    Assert::assertSame(strlen($bytes), $stream->tell());
+})->with([0,1,65536,65537,PHP_INT_MAX]);
+
+test('unknown size tail uses SEEK_END and restores the caller position', function (): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('getSize')->willReturn(null);
+    $stream->method('tell')->willReturnOnConsecutiveCalls(2, 6);
+    $stream->method('eof')->willReturn(false);
+    $stream->expects($this->once())->method('read')->with(3)->willReturn('def');
+    $calls = [];
+    $stream->expects($this->exactly(3))->method('seek')->willReturnCallback(static function (int $offset, int $whence = SEEK_SET) use (&$calls): void {
+        $calls[] = [$offset, $whence];
+    });
+    Assert::assertSame('def', StreamReader::readTail($stream, 3));
+    Assert::assertSame([[0,SEEK_END],[3,SEEK_SET],[2,SEEK_SET]], $calls);
+});
+
+test('complete reading does not trust stream size metadata', function (): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->expects($this->never())->method('getSize');
+    $stream->expects($this->never())->method('isSeekable');
+    $stream->expects($this->never())->method('seek');
+    $stream->expects($this->never())->method('close');
+    $stream->method('eof')->willReturnOnConsecutiveCalls(false,true);
+    $stream->expects($this->once())->method('read')->with(3)->willReturn('abc');
+    Assert::assertSame('abc', StreamReader::read($stream, 3, StreamReadMode::Consume));
+});
+
+test('logical chunk boundaries survive short reads', function (int $chunkSize): void {
+    $bytes = str_repeat("ab\0\xff", 33);
+    $position = 0;
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(false);
+    $stream->method('eof')->willReturnCallback(static function () use (&$position,$bytes): bool {
+        return $position >= strlen($bytes);
+    });
+    $stream->method('read')->willReturnCallback(static function (int $length) use (&$position,$bytes): string {
+        Assert::assertGreaterThan(0,$length);
+        Assert::assertLessThanOrEqual(65536,$length);
+        $part = substr($bytes,$position,min(7,$length));
+        $position += strlen($part);
+        return $part;
+    });
+    Assert::assertSame(str_split($bytes,$chunkSize),iterator_to_array(StreamReader::readChunks($stream,$chunkSize,strlen($bytes))));
+})->with([1,3,7,8,11,64,65536,65537,PHP_INT_MAX]);
+
+test('lines preserve binary content, LF and CRLF and enforce per-line limits', function (string $bytes, array $expected): void {
+    $stream = Utils::streamFor($bytes);
+    Assert::assertSame($expected,iterator_to_array(StreamReader::readLines($stream,maxBytes: strlen($bytes))));
+    Assert::assertSame(0,$stream->tell());
+    Assert::assertSame($bytes,implode('',$expected));
+})->with([
+    ['',[]],["\n\n",["\n","\n"]],["a\r\nb\n\0\xff",["a\r\n","b\n","\0\xff"]],
+    ["\r",["\r"]],["a\n",["a\n"]],[str_repeat('a',65535)."\r\n".str_repeat('b',65537),[str_repeat('a',65535)."\r\n",str_repeat('b',65537)]],
+]);
+
+test('line limits include terminators and reject an oversized line before yielding it', function (int $limit): void {
+    $stream = Utils::streamFor("a\r\n");
+    $stream->seek(1);
+    try {
+        StreamReader::readLines($stream,maxLineBytes: $limit)->rewind();
+        Assert::fail('Expected line-size limit.');
+    } catch (StreamLineSizeLimitException $error) {
+        Assert::assertSame($limit,$error->maxLineBytes);
+        Assert::assertSame(1,$stream->tell());
+    }
+})->with([0,1,2]);
+
+test('exact line and total limits succeed', function (): void {
+    $stream = Utils::streamFor("a\r\nb");
+    Assert::assertSame(["a\r\n",'b'],iterator_to_array(StreamReader::readLines($stream,4,3)));
+});
+
+test('arguments fail immediately without calling stream methods', function (string $method): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->expects($this->never())->method('isReadable');
+    $this->expectException(InvalidArgumentException::class);
+    match ($method) {
+        'read' => StreamReader::read($stream,-1),
+        'prefix' => StreamReader::readPrefix($stream,-1),
+        'offset' => StreamReader::readRange($stream,-1,0),
+        'length' => StreamReader::readRange($stream,0,-1),
+        'tail' => StreamReader::readTail($stream,-1),
+        'chunks' => StreamReader::readChunks($stream,0),
+        'chunk limit' => StreamReader::readChunks($stream,maxBytes: -1),
+        'line total' => StreamReader::readLines($stream,-1),
+        'line length' => StreamReader::readLines($stream,maxLineBytes: -1),
+    };
+})->with(['read','prefix','offset','length','tail','chunks','chunk limit','line total','line length']);
+
+test('zero prefix validates readability and leaves position unchanged in preserve mode', function (): void {
+    $stream = Utils::streamFor('abc');
+    $stream->seek(2);
+    Assert::assertSame('',StreamReader::readPrefix($stream,0));
+    Assert::assertSame(2,$stream->tell());
+    $stream->close();
+    $this->expectException(StreamReadException::class);
+    StreamReader::readPrefix($stream,0);
+});
+
+test('generators are lazy and restore on exhaustion destruction or explicit cancellation', function (string $method, string $finish): void {
+    $stream = Utils::streamFor("a\nb\n");
+    $stream->seek(3);
+    $iterator = $method === 'chunks' ? StreamReader::readChunks($stream,2) : StreamReader::readLines($stream);
+    Assert::assertSame(3,$stream->tell());
+    Assert::assertSame("a\n",$iterator->current());
+    Assert::assertNotSame(3,$stream->tell());
+    if ($finish === 'destroy') {
+        unset($iterator);
+    } elseif ($finish === 'cancel') {
+        $error = new LogicException('cancelled');
+        try {
+            $iterator->throw($error);
+            Assert::fail('Expected cancellation.');
+        } catch (LogicException $caught) {
+            Assert::assertSame($error,$caught);
+        }
+    } else {
+        $iterator->next();
+        Assert::assertSame("b\n",$iterator->current());
+        $iterator->next();
+        Assert::assertFalse($iterator->valid());
+    }
+    Assert::assertSame(3,$stream->tell());
+    Assert::assertTrue($stream->isReadable());
+})->with(['chunks','lines'])->with(['destroy','cancel','exhaust']);
+
+test('consume chunks do not read ahead of the yielded chunk', function (): void {
+    $stream = Utils::streamFor('abcdef');
+    $iterator = StreamReader::readChunks($stream,2,mode: StreamReadMode::Consume);
+    Assert::assertSame('ab',$iterator->current());
+    unset($iterator);
+    Assert::assertSame(2,$stream->tell());
+    Assert::assertSame('cd',$stream->read(2));
+});
+
+test('consume line iterator may read ahead but never closes the stream', function (): void {
+    $stream = Utils::streamFor("a\nb\n");
+    $iterator = StreamReader::readLines($stream,mode: StreamReadMode::Consume);
+    Assert::assertSame("a\n",$iterator->current());
+    unset($iterator);
+    Assert::assertSame(4,$stream->tell());
+    Assert::assertTrue($stream->isReadable());
+});
+
+test('a nonseekable complete read probes at most one extra byte on limit failure', function (): void {
+    $stream = Utils::streamFor('abcdef');
+    try {
+        StreamReader::read(new NoSeekStream($stream),3);
+        Assert::fail('Expected size limit.');
+    } catch (StreamSizeLimitException $error) {
+        Assert::assertSame(3,$error->maxBytes);
+        Assert::assertSame(4,$stream->tell());
+    }
+});
+
+test('non-progress and over-return are stream read failures', function (string $returned): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(false);
+    $stream->method('eof')->willReturn(false);
+    $stream->expects($this->once())->method('read')->with(2)->willReturn($returned);
+    $this->expectException(StreamReadException::class);
+    StreamReader::read($stream,2);
+})->with(['','abc']);
+
+test('an empty read that reaches EOF is allowed', function (): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(false);
+    $stream->method('eof')->willReturnOnConsecutiveCalls(false,true);
+    $stream->expects($this->once())->method('read')->willReturn('');
+    Assert::assertSame('',StreamReader::read($stream));
+});
+
+test('expected read and seek failures are classified and original causes retained', function (string $method): void {
+    $cause = new RuntimeException('native failure');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->expects($method === 'tell' ? $this->never() : $this->once())->method('seek')->with(2);
+    if ($method !== 'tell') {
+        $stream->method('tell')->willReturn(2);
+    }
+    $stream->method('eof')->willReturn(false);
+    $stream->method($method)->willThrowException($cause);
+    try {
+        StreamReader::read($stream);
+        Assert::fail('Expected classified failure.');
+    } catch (StreamExceptionInterface $error) {
+        Assert::assertInstanceOf($method === 'read' ? StreamReadException::class : StreamSeekException::class,$error);
+        Assert::assertSame($cause,$error->getPrevious());
+    }
+})->with(['tell','rewind','read']);
+
+test('unexpected state-query failures propagate unchanged and restore when possible', function (string $method): void {
+    $cause = new RuntimeException('unexpected state query');
+    $stream = $this->createMock(StreamInterface::class);
+    if ($method !== 'isReadable') $stream->method('isReadable')->willReturn(true);
+    if ($method === 'eof') {
+        $stream->method('isSeekable')->willReturn(true);
+        $stream->method('tell')->willReturn(2);
+        $stream->expects($this->once())->method('seek')->with(2);
+    } else {
+        $stream->expects($this->never())->method('seek');
+    }
+    $stream->method($method)->willThrowException($cause);
+    try {
+        StreamReader::read($stream);
+        Assert::fail('Expected original failure.');
+    } catch (RuntimeException $error) {
+        Assert::assertSame($cause,$error);
+    }
+})->with(['isReadable','isSeekable','eof']);
+
+test('restoration failures preserve both causes including unexpected defects', function (string $kind): void {
+    $restore = new RuntimeException('restore');
+    $read = $kind === 'logic' ? new LogicException('defect') : new RuntimeException('read');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(2);
+    $stream->expects($this->once())->method('seek')->with(2)->willThrowException($restore);
+    $stream->expects($this->never())->method('close');
+    if ($kind === 'success') {
+        $stream->method('eof')->willReturnOnConsecutiveCalls(false,true);
+        $stream->method('read')->willReturn('abc');
+    } else {
+        $stream->method('eof')->willReturn(false);
+        $stream->method('read')->willThrowException($read);
+    }
+    try {
+        StreamReader::read($stream);
+        Assert::fail('Expected restoration failure.');
+    } catch (StreamPositionRestoreException $error) {
+        Assert::assertSame($restore,$error->getPrevious());
+        if ($kind === 'success') Assert::assertNull($error->readFailure);
+        elseif ($kind === 'logic') Assert::assertSame($read,$error->readFailure);
+        else {
+            Assert::assertInstanceOf(StreamReadException::class,$error->readFailure);
+            Assert::assertSame($read,$error->readFailure->getPrevious());
+        }
+    }
+})->with(['success','read','logic']);
+
+test('already classified errors are not wrapped again', function (): void {
+    $cause = new StreamReadException('already classified');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(false);
+    $stream->method('eof')->willReturn(false);
+    $stream->method('read')->willThrowException($cause);
+    try {
+        StreamReader::read($stream);
+        Assert::fail('Expected original exception.');
+    } catch (StreamReadException $error) {
+        Assert::assertSame($cause,$error);
+    }
+});
