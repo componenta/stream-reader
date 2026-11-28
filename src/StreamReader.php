@@ -34,7 +34,9 @@ final class StreamReader
         self::nonnegative($maxBytes);
         return self::collect(self::withStream(
             $stream, $mode, false,
-            static fn(): \Generator => self::blocks($stream, $maxBytes, self::READ_CHUNK_BYTES, false),
+            static function () use ($stream, $maxBytes): \Generator {
+                return self::blocks($stream, $maxBytes, self::READ_CHUNK_BYTES, false);
+            },
         ));
     }
 
@@ -98,7 +100,9 @@ final class StreamReader
         self::nonnegative($maxBytes);
         return self::withStream(
             $stream, $mode, false,
-            static fn(): \Generator => self::blocks($stream, $maxBytes, $chunkSize, true),
+            static function () use ($stream, $maxBytes, $chunkSize): \Generator {
+                return self::blocks($stream, $maxBytes, $chunkSize, true);
+            },
         );
     }
 
@@ -118,7 +122,9 @@ final class StreamReader
         self::nonnegative($maxLineBytes);
         return self::withStream(
             $stream, $mode, false,
-            static fn(): \Generator => self::lines($stream, $maxBytes, $maxLineBytes),
+            static function () use ($stream, $maxBytes, $maxLineBytes): \Generator {
+                return self::lines($stream, $maxBytes, $maxLineBytes);
+            },
         );
     }
 
@@ -175,24 +181,11 @@ final class StreamReader
         while (($complete || $remaining === null || $remaining > 0) && !$stream->eof()) {
             $wanted = min(self::READ_CHUNK_BYTES, $chunkSize - strlen($chunk));
             $length = $remaining === null ? $wanted : ($remaining <= 0 ? 1 : min($wanted, $remaining));
-            try {
-                $bytes = $stream->read(max(1, $length));
-            } catch (\RuntimeException $error) {
-                throw $error instanceof StreamExceptionInterface
-                    ? $error
-                    : new StreamReadException('Unable to read stream content.', previous: $error);
-            }
-
-            $count = strlen($bytes);
-            if ($count > $length) {
-                throw new StreamReadException('Stream returned more bytes than requested.');
-            }
-            if ($count === 0) {
-                if (!$stream->eof()) {
-                    throw new StreamReadException('Stream read made no progress before EOF.');
-                }
+            $bytes = self::readNative($stream, max(1, $length));
+            if ($bytes === null) {
                 break;
             }
+            $count = strlen($bytes);
             if ($maxBytes !== null) {
                 if ($count > $remaining) {
                     throw new StreamSizeLimitException($maxBytes);
@@ -208,6 +201,32 @@ final class StreamReader
         if ($chunk !== '') {
             yield $chunk;
         }
+    }
+
+    /**
+     * @param positive-int $length
+     * @throws StreamExceptionInterface
+     */
+    private static function readNative(StreamInterface $stream, int $length): ?string
+    {
+        try {
+            $bytes = $stream->read($length);
+        } catch (\RuntimeException $error) {
+            throw $error instanceof StreamExceptionInterface
+                ? $error
+                : new StreamReadException('Unable to read stream content.', previous: $error);
+        }
+        if (strlen($bytes) > $length) {
+            throw new StreamReadException('Stream returned more bytes than requested.');
+        }
+        if ($bytes === '') {
+            // The read may have changed the stream's EOF state.
+            if (!$stream->eof()) {
+                throw new StreamReadException('Stream read made no progress before EOF.');
+            }
+            return null;
+        }
+        return $bytes;
     }
 
     /** @return \Generator<int,string,mixed,void>
@@ -240,7 +259,7 @@ final class StreamReader
     }
 
     /** @return non-negative-int
-     *  @throws StreamSeekException
+     *  @throws StreamExceptionInterface
      */
     private static function tell(StreamInterface $stream): int
     {
@@ -255,7 +274,7 @@ final class StreamReader
         return $position;
     }
 
-    /** @throws StreamSeekException */
+    /** @throws StreamExceptionInterface */
     private static function seek(StreamInterface $stream, int $offset, int $whence = SEEK_SET): void
     {
         try {
