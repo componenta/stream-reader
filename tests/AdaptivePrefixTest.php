@@ -115,3 +115,46 @@ test('adaptive prefix rejects invalid budgets and preserves nonseekable stream p
     Assert::assertSame('cd', StreamReader::readAdaptivePrefix($unseekable, 2, 4, static fn (string $probe): bool => false));
     Assert::assertSame(4, $stream->tell());
 });
+
+
+test('adaptive prefix supports multiple exact extents and restores position', function (): void {
+    $source = 'abcdefghijklm';
+    $stream = Utils::streamFor($source);
+    $stream->seek(4);
+    $seen = [];
+    $result = StreamReader::readAdaptivePrefix($stream, 2, 12, static function (string $prefix) use (&$seen): int|bool {
+        $seen[] = $prefix;
+        return match (strlen($prefix)) {
+            2 => 5,
+            5 => 8,
+            8 => false,
+            default => throw new LogicException('Unexpected extent.'),
+        };
+    });
+    Assert::assertSame(['ab', 'abcde', 'abcdefgh'], $seen);
+    Assert::assertSame('abcdefgh', $result);
+    Assert::assertSame(4, $stream->tell());
+});
+
+test('adaptive prefix rejects non-growing or excessive extent and restores position', function (int $next): void {
+    $stream = Utils::streamFor('abcdefgh');
+    $stream->seek(4);
+    try {
+        StreamReader::readAdaptivePrefix($stream, 3, 6, static fn (): int => $next);
+        Assert::fail('Invalid next extent accepted.');
+    } catch (InvalidArgumentException) {
+        Assert::assertSame(4, $stream->tell());
+    }
+})->with([-1, 0, 3, 7]);
+
+test('adaptive prefix does not call the consumer for an incomplete later extent', function (): void {
+    $stream = Utils::streamFor('abcde');
+    $seen = [];
+    $value = StreamReader::readAdaptivePrefix($stream, 2, 9, static function (string $prefix) use (&$seen): int {
+        $seen[] = $prefix;
+        return 7;
+    });
+    Assert::assertSame('abcde', $value);
+    Assert::assertSame(['ab'], $seen);
+    Assert::assertSame(0, $stream->tell());
+});

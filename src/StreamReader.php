@@ -41,13 +41,14 @@ final class StreamReader
     }
 
     /**
-     * Read a probe and, only if requested, extend it up to maxBytes.
-     * The callback runs at most once, after a complete probe and only when
-     * additional bytes are permitted. It must not move or close the stream.
-     * Both reads share the same position/ownership scope and byte budget.
+     * Read a probe, then optionally extend it in bounded stages on the same stream.
+     * The callback receives each complete prefix before maxBytes is reached.
+     * false stops, true reads the rest of the budget, an integer requests a
+     * strictly greater total prefix length not exceeding maxBytes.
+     * The callback must not move or close the stream.
      *
-     * @param callable(string): bool $requiresMore
-     * @throws \InvalidArgumentException If probeBytes is not in [1, maxBytes].
+     * @param callable(string): (bool|int) $requiresMore
+     * @throws \InvalidArgumentException If a probe size or requested extent is invalid.
      * @throws StreamExceptionInterface
      */
     public static function readAdaptivePrefix(
@@ -61,16 +62,47 @@ final class StreamReader
             throw new \InvalidArgumentException('Probe size must be positive and no greater than the prefix budget.');
         }
 
-        return self::collect(self::withStream(
+        $target = $probeBytes;
+        $chunks = self::withStream(
             $stream, $mode, false,
-            static function () use ($stream, $probeBytes, $maxBytes, $requiresMore): \Generator {
-                $prefix = self::collect(self::blocks($stream, $probeBytes, self::READ_CHUNK_BYTES, false));
-                yield $prefix;
-                if ($probeBytes < $maxBytes && strlen($prefix) === $probeBytes && $requiresMore($prefix)) {
-                    yield from self::blocks($stream, $maxBytes - $probeBytes, self::READ_CHUNK_BYTES, false);
+            static function () use ($stream, &$target): \Generator {
+                $read = 0;
+                while ($read < $target) {
+                    $end = $target;
+                    foreach (self::blocks($stream, $end - $read, self::READ_CHUNK_BYTES, false) as $chunk) {
+                        $read += strlen($chunk);
+                        yield $chunk;
+                    }
+                    if ($read < $end) {
+                        return;
+                    }
                 }
             },
-        ));
+        );
+
+        $prefix = '';
+        foreach ($chunks as $chunk) {
+            $prefix .= $chunk;
+            if (strlen($prefix) === $target && $target < $maxBytes) {
+                try {
+                    $decision = $requiresMore($prefix);
+                    if (is_int($decision)) {
+                        if ($decision <= $target || $decision > $maxBytes) {
+                            throw new \InvalidArgumentException('Requested prefix must grow within the byte budget.');
+                        }
+                        $target = $decision;
+                    } elseif ($decision) {
+                        $target = $maxBytes;
+                    }
+                } catch (\Throwable $error) {
+                    // Preserve consumer failure if cleanup fails as well.
+                    $chunks->throw($error);
+                    throw $error;
+                }
+            }
+        }
+
+        return $prefix;
     }
 
     /** Absolute zero-based range; requires a seekable stream.
