@@ -159,3 +159,7 @@ Partial items may already have been yielded before a later failure. Full reads a
 | `StreamPositionRestoreException` | Original position could not be restored. |
 
 Expected `RuntimeException` from PSR-7 `read`, `tell`, `rewind` and `seek` is classified with its original cause. Already classified reader errors are preserved. Unexpected implementation defects, including state-query failures, propagate unchanged if restoration succeeds. A restoration failure retains its native cause in `getPrevious()` and the earlier throwable (if any) in `readFailure`. Never assume a stream's cursor is valid after restoration failure.
+
+### Adaptive bounded prefix
+
+`readAdaptivePrefix(StreamInterface $stream, int $probeBytes, int $maxBytes, callable $requiresMore, StreamReadMode $mode = StreamReadMode::Auto): string` reads at most `maxBytes`. The positive probe size must not exceed the budget. The callback receives the complete probe once, only if further bytes are allowed; returning `true` extends the same prefix, `false` stops. Short reads are coalesced, and a short probe at EOF is returned without invoking the callback. The callback must not alter or close the source; it runs synchronously. Its exceptions propagate unchanged unless restoration fails, in which case both failures are retained. The usual stream mode and ownership guarantees apply to the entire operation, not separately to the two reads. The existing readPrefix contract is unchanged.

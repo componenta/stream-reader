@@ -40,6 +40,39 @@ final class StreamReader
         ));
     }
 
+    /**
+     * Read a probe and, only if requested, extend it up to maxBytes.
+     * The callback runs at most once, after a complete probe and only when
+     * additional bytes are permitted. It must not move or close the stream.
+     * Both reads share the same position/ownership scope and byte budget.
+     *
+     * @param callable(string): bool $requiresMore
+     * @throws \InvalidArgumentException If probeBytes is not in [1, maxBytes].
+     * @throws StreamExceptionInterface
+     */
+    public static function readAdaptivePrefix(
+        StreamInterface $stream,
+        int $probeBytes,
+        int $maxBytes,
+        callable $requiresMore,
+        StreamReadMode $mode = StreamReadMode::Auto,
+    ): string {
+        if ($probeBytes < 1 || $probeBytes > $maxBytes) {
+            throw new \InvalidArgumentException('Probe size must be positive and no greater than the prefix budget.');
+        }
+
+        return self::collect(self::withStream(
+            $stream, $mode, false,
+            static function () use ($stream, $probeBytes, $maxBytes, $requiresMore): \Generator {
+                $prefix = self::collect(self::blocks($stream, $probeBytes, self::READ_CHUNK_BYTES, false));
+                yield $prefix;
+                if ($probeBytes < $maxBytes && strlen($prefix) === $probeBytes && $requiresMore($prefix)) {
+                    yield from self::blocks($stream, $maxBytes - $probeBytes, self::READ_CHUNK_BYTES, false);
+                }
+            },
+        ));
+    }
+
     /** Absolute zero-based range; requires a seekable stream.
      *  @throws StreamExceptionInterface
      *  @throws \InvalidArgumentException
