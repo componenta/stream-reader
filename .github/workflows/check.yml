@@ -26,12 +26,12 @@ jobs:
         shell: bash
         run: find src tests benchmarks -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: composer check
-      - run: vendor/bin/pest --coverage
+      - run: vendor/bin/pest --coverage --min=90
         if: runner.os == 'Linux' && matrix.php == '8.5'
       - name: Measure full-source mutation score
         if: runner.os == 'Linux' && matrix.php == '8.5'
         timeout-minutes: 20
-        run: vendor/bin/pest --mutate --everything --parallel --processes=2 --min=0
+        run: vendor/bin/pest --mutate --everything --parallel --processes=2 --min=90
       - run: composer bench
         if: runner.os == 'Linux'
       - run: composer audit --abandoned=report
