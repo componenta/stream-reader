@@ -10,6 +10,7 @@ use Componenta\Stdlib\Exception\StreamPositionRestoreException;
 use Componenta\Stdlib\Exception\StreamReadException;
 use Componenta\Stdlib\Exception\StreamSeekException;
 use Componenta\Stdlib\Exception\StreamSizeLimitException;
+use Componenta\Stdlib\Internal\StreamReadResult;
 use Psr\Http\Message\StreamInterface;
 
 final class StreamReader
@@ -292,17 +293,8 @@ final class StreamReader
                 ? $error
                 : new StreamReadException('Unable to read stream content.', previous: $error);
         }
-        if (strlen($bytes) > $length) {
-            throw new StreamReadException('Stream returned more bytes than requested.');
-        }
-        if ($bytes === '') {
-            // The read may have changed the stream's EOF state.
-            if (!$stream->eof()) {
-                throw new StreamReadException('Stream read made no progress before EOF.');
-            }
-            return null;
-        }
-        return $bytes;
+
+        return StreamReadResult::validate($stream, $bytes, $length, StreamReadException::class);
     }
 
     /** @return \Generator<int,string,mixed,void>
