@@ -158,3 +158,25 @@ test('adaptive prefix does not call the consumer for an incomplete later extent'
     Assert::assertSame(['ab'], $seen);
     Assert::assertSame(0, $stream->tell());
 });
+
+
+test('adaptive prefix rejects non-boolean and non-integer decisions with correct cursor ownership', function (mixed $decision, StreamReadMode $mode): void {
+    $stream = Utils::streamFor('abcdefghij');
+    $stream->seek(4);
+    try {
+        StreamReader::readAdaptivePrefix($stream, 2, 6, static fn (): mixed => $decision, $mode);
+        Assert::fail('An invalid callback result was accepted.');
+    } catch (InvalidArgumentException $failure) {
+        Assert::assertSame('Prefix decision must be a boolean or integer.', $failure->getMessage());
+        Assert::assertSame($mode === StreamReadMode::Consume ? 6 : 4, $stream->tell());
+        Assert::assertTrue($stream->isReadable());
+    }
+})->with([
+    'null' => [null],
+    'empty string' => [''],
+    'numeric string' => ['3'],
+    'float' => [3.0],
+    'empty array' => [[]],
+    'nonempty array' => [[1]],
+    'object' => [new stdClass()],
+])->with(StreamReadMode::cases());

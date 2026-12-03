@@ -86,14 +86,18 @@ final class StreamReader
             $prefix .= $chunk;
             if (strlen($prefix) === $target && $target < $maxBytes) {
                 try {
+                    // PHPDoc callback return types are not enforced at runtime.
+                    /** @var mixed $decision */
                     $decision = $requiresMore($prefix);
                     if (is_int($decision)) {
                         if ($decision <= $target || $decision > $maxBytes) {
                             throw new \InvalidArgumentException('Requested prefix must grow within the byte budget.');
                         }
                         $target = $decision;
-                    } elseif ($decision) {
+                    } elseif ($decision === true) {
                         $target = $maxBytes;
+                    } elseif ($decision !== false) {
+                        throw new \InvalidArgumentException('Prefix decision must be a boolean or integer.');
                     }
                 } catch (\Throwable $error) {
                     // Preserve consumer failure if cleanup fails as well.
