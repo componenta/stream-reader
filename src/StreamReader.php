@@ -306,7 +306,9 @@ final class StreamReader
         }
     }
 
-    /** @throws \InvalidArgumentException */
+    /** @throws \InvalidArgumentException
+     *  @phpstan-assert non-negative-int|null $value
+     */
     private static function nonnegative(?int $value): void
     {
         if ($value !== null && $value < 0) {

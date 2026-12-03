@@ -107,14 +107,14 @@ final class StreamReadExtent
     {
         self::seek($stream, max(0, $size - 1));
         $limit = $size === 0 ? 1 : 2;
-        $count = 0;
-        while ($count < $limit && !$stream->eof()) {
-            $chunk = StreamReadResult::read($stream, $limit - $count);
+        $remaining = $limit;
+        while ($remaining > 0 && !$stream->eof()) {
+            $chunk = StreamReadResult::read($stream, $remaining);
             if ($chunk === null) {
                 break;
             }
-            $count += strlen($chunk);
+            $remaining -= strlen($chunk);
         }
-        return $count === ($size === 0 ? 0 : 1);
+        return $limit - $remaining === ($size === 0 ? 0 : 1);
     }
 }
