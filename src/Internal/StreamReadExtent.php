@@ -7,12 +7,13 @@ namespace Componenta\Stdlib\Internal;
 use Componenta\Stdlib\Exception\StreamExceptionInterface;
 use Componenta\Stdlib\Exception\StreamSeekException;
 use Componenta\Stdlib\StreamReadOperations;
-use Componenta\Stdlib\Exception\StreamSizeLimitException;
 use Psr\Http\Message\StreamInterface;
 
 /** @internal Resolve absolute stream positioning without trusting wrapped sizes. */
 final class StreamReadExtent
 {
+    use PsrStreamReadBlocks;
+
     /** Position at a range start. False means a verified end was reached.
      *  @param non-negative-int $offset
      *  @throws StreamExceptionInterface
@@ -111,13 +112,7 @@ final class StreamReadExtent
             $size,
             static function (int $offset, int $limit) use ($stream): string {
                 self::seek($stream, $offset);
-                return StreamReadOperations::collect(StreamReadOperations::blocks(
-                    static fn (int $length): ?string => StreamReadResult::readAvailable($stream, $length),
-                    $limit,
-                    $limit,
-                    false,
-                    static fn (int $maximum): StreamSizeLimitException => new StreamSizeLimitException($maximum),
-                ));
+                return StreamReadOperations::collect(self::blocks($stream, $limit, $limit, false));
             },
         );
     }

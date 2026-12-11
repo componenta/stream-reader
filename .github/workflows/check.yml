@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: componenta/resource-stream-reader
-          ref: 06a6a21cd1bf9132a578f91fb56eae085bfd034d
+          ref: 802c3a2bc9283761cd9bd12afeb99cb74c8b372c
           path: .integration-resource-stream-reader
           persist-credentials: false
       - uses: shivammathur/setup-php@v2
@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C .integration-resource-stream-reader rev-parse HEAD)" = "06a6a21cd1bf9132a578f91fb56eae085bfd034d"
+          test "$(git -C .integration-resource-stream-reader rev-parse HEAD)" = "802c3a2bc9283761cd9bd12afeb99cb74c8b372c"
           composer config --json repositories.unified-stream-reader '{"type":"path","url":".integration-resource-stream-reader","options":{"symlink":false,"versions":{"componenta/resource-stream-reader":"2.0.0"}}}'
           composer install --no-interaction --prefer-dist
           diff -qr .integration-resource-stream-reader/src vendor/componenta/resource-stream-reader/src

@@ -9,8 +9,7 @@ use Componenta\Stdlib\Exception\StreamLineSizeLimitException;
 use Componenta\Stdlib\Exception\StreamPositionRestoreException;
 use Componenta\Stdlib\Exception\StreamReadException;
 use Componenta\Stdlib\Exception\StreamSeekException;
-use Componenta\Stdlib\Exception\StreamSizeLimitException;
-use Componenta\Stdlib\Internal\StreamReadResult;
+use Componenta\Stdlib\Internal\PsrStreamReadBlocks;
 use Componenta\Stdlib\Internal\StreamReadExtent;
 use Psr\Http\Message\StreamInterface;
 
@@ -18,6 +17,7 @@ final class StreamReader
 {
     /** @use StreamReadLifecycle<StreamInterface> */
     use StreamReadLifecycle;
+    use PsrStreamReadBlocks;
 
     private function __construct() {}
 
@@ -234,28 +234,6 @@ final class StreamReader
     private static function restorationFailure(\Throwable $error, ?\Throwable $failure): StreamPositionRestoreException
     {
         return new StreamPositionRestoreException($error, $failure);
-    }
-
-    /** @param non-negative-int|null $maxBytes
-     *  @param positive-int $chunkSize
-     *  @return \Generator<int,string,mixed,void>
-     *  @throws StreamExceptionInterface
-     */
-    private static function blocks(
-        StreamInterface $stream,
-        ?int $maxBytes,
-        int $chunkSize,
-        bool $complete,
-        bool $coalesce = true,
-    ): \Generator {
-        return StreamReadOperations::blocks(
-            static fn (int $length): ?string => StreamReadResult::readAvailable($stream, $length),
-            $maxBytes,
-            $chunkSize,
-            $complete,
-            static fn (int $limit): StreamSizeLimitException => new StreamSizeLimitException($limit),
-            coalesce: $coalesce,
-        );
     }
 
     /** @param non-negative-int|null $maxBytes
