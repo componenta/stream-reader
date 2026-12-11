@@ -198,41 +198,29 @@ final class StreamReader
      */
     private static function withStream(StreamInterface $stream, StreamReadMode $mode, bool $absolute, \Closure $consume): \Generator
     {
-        $position = null;
-        $failure = null;
-        try {
-            if (!$stream->isReadable()) {
-                throw new StreamReadException('Stream is not readable.');
-            }
-            if ($absolute || $mode !== StreamReadMode::Consume) {
-                $seekable = $stream->isSeekable();
-                if (!$seekable && ($absolute || $mode === StreamReadMode::PreservePosition)) {
-                    throw new StreamSeekException('Stream is not seekable.');
-                }
-                if ($seekable && $mode !== StreamReadMode::Consume) {
-                    $position = StreamReadExtent::tell($stream);
-                    if (!$absolute) {
-                        try {
-                            $stream->rewind();
-                        } catch (\RuntimeException $error) {
-                            throw StreamReadExtent::seekFailure($error);
-                        }
-                    }
-                }
-            }
-            yield from $consume();
-        } catch (\Throwable $error) {
-            $failure = $error;
-            throw $error;
-        } finally {
-            if ($position !== null) {
-                try {
-                    $stream->seek($position);
-                } catch (\Throwable $error) {
-                    throw new StreamPositionRestoreException($error, $failure);
-                }
-            }
+        if (!$stream->isReadable()) {
+            throw new StreamReadException('Stream is not readable.');
         }
+        yield from StreamReadOperations::positioned(
+            $mode,
+            $absolute,
+            $stream->isSeekable(...),
+            static fn (): int => StreamReadExtent::tell($stream),
+            static function () use ($stream): void {
+                try {
+                    $stream->rewind();
+                } catch (\RuntimeException $error) {
+                    throw StreamReadExtent::seekFailure($error);
+                }
+            },
+            static function (int $position) use ($stream): void {
+                $stream->seek($position);
+            },
+            static fn (): StreamSeekException => new StreamSeekException('Stream is not seekable.'),
+            static fn (\Throwable $error, ?\Throwable $failure): StreamPositionRestoreException =>
+                new StreamPositionRestoreException($error, $failure),
+            $consume,
+        );
     }
 
     /** @param non-negative-int|null $maxBytes
