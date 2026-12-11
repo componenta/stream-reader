@@ -16,6 +16,9 @@ use Psr\Http\Message\StreamInterface;
 
 final class StreamReader
 {
+    /** @use StreamReadLifecycle<StreamInterface> */
+    use StreamReadLifecycle;
+
     private function __construct() {}
 
     /** @throws StreamExceptionInterface
@@ -34,7 +37,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($maxBytes);
         return StreamReadOperations::collect(self::withStream(
             $stream, $mode, false,
-            static function () use ($stream, $maxBytes): \Generator {
+            static function (StreamInterface $stream) use ($maxBytes): \Generator {
                 return self::blocks($stream, $maxBytes, StreamReadOperations::CHUNK_BYTES, false);
             },
         ));
@@ -65,7 +68,7 @@ final class StreamReader
         $target = $probeBytes;
         $chunks = self::withStream(
             $stream, $mode, false,
-            static function () use ($stream, &$target): \Generator {
+            static function (StreamInterface $stream) use (&$target): \Generator {
                 $read = 0;
                 while ($read < $target) {
                     $end = $target;
@@ -122,7 +125,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($length);
         return StreamReadOperations::collect(self::withStream(
             $stream, $mode, true,
-            static function () use ($stream, $offset, $length): \Generator {
+            static function (StreamInterface $stream) use ($offset, $length): \Generator {
                 if (!StreamReadExtent::positionRange($stream, $offset, PHP_INT_SIZE)) {
                     return;
                 }
@@ -140,7 +143,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($length);
         return StreamReadOperations::collect(self::withStream(
             $stream, $mode, true,
-            static function () use ($stream, $length): \Generator {
+            static function (StreamInterface $stream) use ($length): \Generator {
                 $length = StreamReadExtent::positionTail($stream, $length, PHP_INT_SIZE);
                 yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
             },
@@ -164,7 +167,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($maxBytes);
         return self::withStream(
             $stream, $mode, false,
-            static function () use ($stream, $maxBytes, $chunkSize): \Generator {
+            static function (StreamInterface $stream) use ($maxBytes, $chunkSize): \Generator {
                 return self::blocks($stream, $maxBytes, $chunkSize, true);
             },
         );
@@ -186,41 +189,51 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($maxLineBytes);
         return self::withStream(
             $stream, $mode, false,
-            static function () use ($stream, $maxBytes, $maxLineBytes): \Generator {
+            static function (StreamInterface $stream) use ($maxBytes, $maxLineBytes): \Generator {
                 return self::lines($stream, $maxBytes, $maxLineBytes);
             },
         );
     }
 
-    /** @param \Closure(): \Generator<int,string,mixed,void> $consume
-     *  @return \Generator<int,string,mixed,void>
-     *  @throws StreamExceptionInterface
-     */
-    private static function withStream(StreamInterface $stream, StreamReadMode $mode, bool $absolute, \Closure $consume): \Generator
+    /** @param StreamInterface $stream */
+    private static function prepareRead(mixed $stream, StreamReadMode $mode, bool $absolute): bool
     {
         if (!$stream->isReadable()) {
             throw new StreamReadException('Stream is not readable.');
         }
-        yield from StreamReadOperations::positioned(
-            $mode,
-            $absolute,
-            $stream->isSeekable(...),
-            static fn (): int => StreamReadExtent::tell($stream),
-            static function () use ($stream): void {
-                try {
-                    $stream->rewind();
-                } catch (\RuntimeException $error) {
-                    throw StreamReadExtent::seekFailure($error);
-                }
-            },
-            static function (int $position) use ($stream): void {
-                $stream->seek($position);
-            },
-            static fn (): StreamSeekException => new StreamSeekException('Stream is not seekable.'),
-            static fn (\Throwable $error, ?\Throwable $failure): StreamPositionRestoreException =>
-                new StreamPositionRestoreException($error, $failure),
-            $consume,
-        );
+        return ($absolute || $mode !== StreamReadMode::Consume) && $stream->isSeekable();
+    }
+
+    /** @param StreamInterface $stream */
+    private static function saveReadPosition(mixed $stream): int
+    {
+        return StreamReadExtent::tell($stream);
+    }
+
+    /** @param StreamInterface $stream */
+    private static function rewindForRead(mixed $stream): void
+    {
+        try {
+            $stream->rewind();
+        } catch (\RuntimeException $error) {
+            throw StreamReadExtent::seekFailure($error);
+        }
+    }
+
+    /** @param StreamInterface $stream */
+    private static function restoreReadPosition(mixed $stream, int $position): void
+    {
+        $stream->seek($position);
+    }
+
+    private static function notSeekable(): StreamSeekException
+    {
+        return new StreamSeekException('Stream is not seekable.');
+    }
+
+    private static function restorationFailure(\Throwable $error, ?\Throwable $failure): StreamPositionRestoreException
+    {
+        return new StreamPositionRestoreException($error, $failure);
     }
 
     /** @param non-negative-int|null $maxBytes
