@@ -12,7 +12,7 @@ use Psr\Http\Message\StreamInterface;
 test('a range remains readable if the underlying size is not representable', function (): void {
     $backing = Utils::streamFor('abcdefghij');
     $backing->seek(3);
-    $stream = $this->createMock(StreamInterface::class);
+    $stream = $this->createStub(StreamInterface::class);
     $stream->method('isReadable')->willReturn(true);
     $stream->method('isSeekable')->willReturn(true);
     $stream->method('getSize')->willThrowException(new OverflowException('Unrepresentable size.'));
@@ -28,7 +28,7 @@ test('a range remains readable if the underlying size is not representable', fun
 
 test('narrow range positioning verifies a possibly wrapped size before clamping', function (?int $reported, int $offset, int $integerBytes, bool $readable, int $position): void {
     $backing = Utils::streamFor('abcdefghij');
-    $stream = $this->createMock(StreamInterface::class);
+    $stream = $this->createStub(StreamInterface::class);
     $stream->method('getSize')->willReturn($reported);
     $stream->method('seek')->willReturnCallback($backing->seek(...));
     $stream->method('read')->willReturnCallback($backing->read(...));
@@ -49,7 +49,7 @@ test('narrow range positioning verifies a possibly wrapped size before clamping'
 
 test('tail positioning rejects narrow positive wrap and oversized metadata, but accepts a real boundary', function (string $content, ?int $reported, int $request, int $integerBytes, ?int $expected): void {
     $backing = Utils::streamFor($content);
-    $stream = $this->createMock(StreamInterface::class);
+    $stream = $this->createStub(StreamInterface::class);
     $stream->method('getSize')->willReturn($reported);
     $stream->method('tell')->willReturnCallback($backing->tell(...));
     $stream->method('seek')->willReturnCallback($backing->seek(...));

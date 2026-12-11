@@ -130,7 +130,7 @@ test('complete reading does not trust stream size metadata', function (): void {
 test('logical chunk boundaries survive short reads', function (int $chunkSize): void {
     $bytes = str_repeat("ab\0\xff", 33);
     $position = 0;
-    $stream = $this->createMock(StreamInterface::class);
+    $stream = $this->createStub(StreamInterface::class);
     $stream->method('isReadable')->willReturn(true);
     $stream->method('isSeekable')->willReturn(false);
     $stream->method('eof')->willReturnCallback(static function () use (&$position,$bytes): bool {
@@ -347,7 +347,7 @@ test('restoration failures preserve both causes including unexpected defects', f
 
 test('already classified errors are not wrapped again', function (): void {
     $cause = new StreamReadException('already classified');
-    $stream = $this->createMock(StreamInterface::class);
+    $stream = $this->createStub(StreamInterface::class);
     $stream->method('isReadable')->willReturn(true);
     $stream->method('isSeekable')->willReturn(false);
     $stream->method('eof')->willReturn(false);
