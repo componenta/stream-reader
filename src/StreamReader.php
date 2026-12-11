@@ -69,7 +69,10 @@ final class StreamReader
                 $read = 0;
                 while ($read < $target) {
                     $end = $target;
-                    foreach (self::blocks($stream, $end - $read, StreamReadOperations::CHUNK_BYTES, false) as $chunk) {
+                    // The while condition proves the remaining target is positive.
+                    /** @var positive-int $remaining */
+                    $remaining = $end - $read;
+                    foreach (self::blocks($stream, $remaining, StreamReadOperations::CHUNK_BYTES, false) as $chunk) {
                         $read += strlen($chunk);
                         yield $chunk;
                     }
