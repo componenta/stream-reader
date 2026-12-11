@@ -6,6 +6,8 @@ namespace Componenta\Stdlib\Internal;
 
 use Componenta\Stdlib\Exception\StreamExceptionInterface;
 use Componenta\Stdlib\Exception\StreamSeekException;
+use Componenta\Stdlib\StreamReadOperations;
+use Componenta\Stdlib\Exception\StreamSizeLimitException;
 use Psr\Http\Message\StreamInterface;
 
 /** @internal Resolve absolute stream positioning without trusting wrapped sizes. */
@@ -105,16 +107,18 @@ final class StreamReadExtent
      */
     private static function verifySize(StreamInterface $stream, int $size): bool
     {
-        self::seek($stream, max(0, $size - 1));
-        $limit = $size === 0 ? 1 : 2;
-        $remaining = $limit;
-        while ($remaining > 0 && !$stream->eof()) {
-            $chunk = StreamReadResult::read($stream, $remaining);
-            if ($chunk === null) {
-                break;
-            }
-            $remaining -= strlen($chunk);
-        }
-        return $limit - $remaining === ($size === 0 ? 0 : 1);
+        return StreamReadOperations::matchesEnd(
+            $size,
+            static function (int $offset, int $limit) use ($stream): string {
+                self::seek($stream, $offset);
+                return StreamReadOperations::collect(StreamReadOperations::blocks(
+                    static fn (int $length): ?string => StreamReadResult::readAvailable($stream, $length),
+                    $limit,
+                    $limit,
+                    false,
+                    static fn (int $maximum): StreamSizeLimitException => new StreamSizeLimitException($maximum),
+                ));
+            },
+        );
     }
 }

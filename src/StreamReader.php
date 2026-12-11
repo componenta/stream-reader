@@ -16,8 +16,6 @@ use Psr\Http\Message\StreamInterface;
 
 final class StreamReader
 {
-    private const int READ_CHUNK_BYTES = 65536;
-
     private function __construct() {}
 
     /** @throws StreamExceptionInterface
@@ -25,7 +23,7 @@ final class StreamReader
      */
     public static function read(StreamInterface $stream, ?int $maxBytes = null, StreamReadMode $mode = StreamReadMode::Auto): string
     {
-        return self::collect(self::readChunks($stream, maxBytes: $maxBytes, mode: $mode));
+        return StreamReadOperations::collect(self::readChunks($stream, maxBytes: $maxBytes, mode: $mode));
     }
 
     /** @throws StreamExceptionInterface
@@ -33,11 +31,11 @@ final class StreamReader
      */
     public static function readPrefix(StreamInterface $stream, int $maxBytes, StreamReadMode $mode = StreamReadMode::Auto): string
     {
-        self::nonnegative($maxBytes);
-        return self::collect(self::withStream(
+        StreamReadOperations::requireNonnegative($maxBytes);
+        return StreamReadOperations::collect(self::withStream(
             $stream, $mode, false,
             static function () use ($stream, $maxBytes): \Generator {
-                return self::blocks($stream, $maxBytes, self::READ_CHUNK_BYTES, false);
+                return self::blocks($stream, $maxBytes, StreamReadOperations::CHUNK_BYTES, false);
             },
         ));
     }
@@ -71,7 +69,7 @@ final class StreamReader
                 $read = 0;
                 while ($read < $target) {
                     $end = $target;
-                    foreach (self::blocks($stream, $end - $read, self::READ_CHUNK_BYTES, false) as $chunk) {
+                    foreach (self::blocks($stream, $end - $read, StreamReadOperations::CHUNK_BYTES, false) as $chunk) {
                         $read += strlen($chunk);
                         yield $chunk;
                     }
@@ -117,15 +115,15 @@ final class StreamReader
      */
     public static function readRange(StreamInterface $stream, int $offset, int $length, StreamReadMode $mode = StreamReadMode::Auto): string
     {
-        self::nonnegative($offset);
-        self::nonnegative($length);
-        return self::collect(self::withStream(
+        StreamReadOperations::requireNonnegative($offset);
+        StreamReadOperations::requireNonnegative($length);
+        return StreamReadOperations::collect(self::withStream(
             $stream, $mode, true,
             static function () use ($stream, $offset, $length): \Generator {
                 if (!StreamReadExtent::positionRange($stream, $offset, PHP_INT_SIZE)) {
                     return;
                 }
-                yield from self::blocks($stream, $length, self::READ_CHUNK_BYTES, false);
+                yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
             },
         ));
     }
@@ -136,12 +134,12 @@ final class StreamReader
      */
     public static function readTail(StreamInterface $stream, int $length, StreamReadMode $mode = StreamReadMode::Auto): string
     {
-        self::nonnegative($length);
-        return self::collect(self::withStream(
+        StreamReadOperations::requireNonnegative($length);
+        return StreamReadOperations::collect(self::withStream(
             $stream, $mode, true,
             static function () use ($stream, $length): \Generator {
                 $length = StreamReadExtent::positionTail($stream, $length, PHP_INT_SIZE);
-                yield from self::blocks($stream, $length, self::READ_CHUNK_BYTES, false);
+                yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
             },
         ));
     }
@@ -153,14 +151,14 @@ final class StreamReader
      */
     public static function readChunks(
         StreamInterface $stream,
-        int $chunkSize = self::READ_CHUNK_BYTES,
+        int $chunkSize = StreamReadOperations::CHUNK_BYTES,
         ?int $maxBytes = null,
         StreamReadMode $mode = StreamReadMode::Auto,
     ): \Generator {
         if ($chunkSize < 1) {
             throw new \InvalidArgumentException('The chunk size must be positive.');
         }
-        self::nonnegative($maxBytes);
+        StreamReadOperations::requireNonnegative($maxBytes);
         return self::withStream(
             $stream, $mode, false,
             static function () use ($stream, $maxBytes, $chunkSize): \Generator {
@@ -181,8 +179,8 @@ final class StreamReader
         ?int $maxLineBytes = null,
         StreamReadMode $mode = StreamReadMode::Auto,
     ): \Generator {
-        self::nonnegative($maxBytes);
-        self::nonnegative($maxLineBytes);
+        StreamReadOperations::requireNonnegative($maxBytes);
+        StreamReadOperations::requireNonnegative($maxLineBytes);
         return self::withStream(
             $stream, $mode, false,
             static function () use ($stream, $maxBytes, $maxLineBytes): \Generator {
@@ -234,7 +232,9 @@ final class StreamReader
         }
     }
 
-    /** @return \Generator<int,string,mixed,void>
+    /** @param non-negative-int|null $maxBytes
+     *  @param positive-int $chunkSize
+     *  @return \Generator<int,string,mixed,void>
      *  @throws StreamExceptionInterface
      */
     private static function blocks(
@@ -244,85 +244,27 @@ final class StreamReader
         bool $complete,
         bool $coalesce = true,
     ): \Generator {
-        $remaining = $maxBytes;
-        $chunk = '';
-        while (($complete || $remaining === null || $remaining > 0) && !$stream->eof()) {
-            $wanted = min(self::READ_CHUNK_BYTES, $chunkSize - strlen($chunk));
-            $length = $remaining === null ? $wanted : ($remaining <= 0 ? 1 : min($wanted, $remaining));
-            $bytes = StreamReadResult::read($stream, max(1, $length));
-            if ($bytes === null) {
-                break;
-            }
-            $count = strlen($bytes);
-            if ($maxBytes !== null) {
-                if ($count > $remaining) {
-                    throw new StreamSizeLimitException($maxBytes);
-                }
-                $remaining -= $count;
-            }
-            // A line reader can act on each available short read. Do not
-            // wait for a full logical block before inspecting delimiters.
-            if (!$coalesce) {
-                yield $bytes;
-                continue;
-            }
-            $chunk .= $bytes;
-            if (strlen($chunk) === $chunkSize) {
-                yield $chunk;
-                $chunk = '';
-            }
-        }
-        if ($chunk !== '') {
-            yield $chunk;
-        }
+        return StreamReadOperations::blocks(
+            static fn (int $length): ?string => StreamReadResult::readAvailable($stream, $length),
+            $maxBytes,
+            $chunkSize,
+            $complete,
+            static fn (int $limit): StreamSizeLimitException => new StreamSizeLimitException($limit),
+            coalesce: $coalesce,
+        );
     }
 
-    /** @return \Generator<int,string,mixed,void>
+    /** @param non-negative-int|null $maxBytes
+     *  @param non-negative-int|null $maxLineBytes
+     *  @return \Generator<int,string,mixed,void>
      *  @throws StreamExceptionInterface
      */
     private static function lines(StreamInterface $stream, ?int $maxBytes, ?int $maxLineBytes): \Generator
     {
-        $line = '';
-        foreach (self::blocks($stream, $maxBytes, self::READ_CHUNK_BYTES, true, coalesce: false) as $block) {
-            $offset = 0;
-            $size = strlen($block);
-            while ($offset < $size) {
-                $newline = strpos($block, "\n", $offset);
-                $end = $newline === false ? $size : $newline + 1;
-                $length = $end - $offset;
-                if ($maxLineBytes !== null && strlen($line) > $maxLineBytes - $length) {
-                    throw new StreamLineSizeLimitException($maxLineBytes);
-                }
-                $line .= substr($block, $offset, $length);
-                $offset = $end;
-                if ($newline !== false) {
-                    yield $line;
-                    $line = '';
-                }
-            }
-        }
-        if ($line !== '') {
-            yield $line;
-        }
-    }
-
-    /** @throws \InvalidArgumentException
-     *  @phpstan-assert non-negative-int|null $value
-     */
-    private static function nonnegative(?int $value): void
-    {
-        if ($value !== null && $value < 0) {
-            throw new \InvalidArgumentException('Byte counts and offsets must be nonnegative.');
-        }
-    }
-
-    /** @param iterable<int,string> $chunks */
-    private static function collect(iterable $chunks): string
-    {
-        $content = '';
-        foreach ($chunks as $chunk) {
-            $content .= $chunk;
-        }
-        return $content;
+        return StreamReadOperations::lines(
+            self::blocks($stream, $maxBytes, StreamReadOperations::CHUNK_BYTES, true, coalesce: false),
+            $maxLineBytes,
+            static fn (int $limit): StreamLineSizeLimitException => new StreamLineSizeLimitException($limit),
+        );
     }
 }

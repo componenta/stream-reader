@@ -16,6 +16,15 @@ final class StreamReadResult
      *  @return non-empty-string|null
      *  @throws StreamExceptionInterface
      */
+    public static function readAvailable(StreamInterface $stream, int $length): ?string
+    {
+        return $stream->eof() ? null : self::read($stream, $length);
+    }
+
+    /** @param positive-int $length
+     *  @return non-empty-string|null
+     *  @throws StreamExceptionInterface
+     */
     public static function read(StreamInterface $stream, int $length): ?string
     {
         try {

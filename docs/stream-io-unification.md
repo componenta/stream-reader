@@ -1,0 +1,5 @@
+# Stream I/O unification
+
+PSR baseline `c45949ee1b663a337bfa6dddd4421920b72ef69b`; PHP-only reader candidate [`a3ff3b71789b54d878e3a8068f9ef44a99bc5d39`](https://github.com/componenta/resource-stream-reader/commit/a3ff3b71789b54d878e3a8068f9ef44a99bc5d39).
+
+The PSR-7 reader delegates bounded bytes, chunks, line splitting, budget accounting, accumulation and narrow-size end verification to StreamReadOperations. StreamReadResult preserves PSR read validation, including EOF/no-progress/overlong-return checks. The positioning adapter retains its seek/tell/error mapping and caller cursor restoration semantics. Existing tests and coverage/mutation thresholds are unchanged. CI checks the exact candidate (stable-version path package 1.1.0). No production release is authorized. The remaining separate mode enum and position lifecycle are intentional staging items, not the final architecture; their consolidation requires migration of all consumers. Runtime and performance acceptance remain pending.
