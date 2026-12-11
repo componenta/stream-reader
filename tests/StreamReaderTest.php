@@ -227,6 +227,23 @@ test('generators are lazy and restore on exhaustion destruction or explicit canc
     Assert::assertTrue($stream->isReadable());
 })->with(['chunks','lines'])->with(['destroy','cancel','exhaust']);
 
+test('abandoning an unstarted lazy reader does not access the transport', function (string $method): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->expects($this->never())->method('isReadable');
+    $stream->expects($this->never())->method('isSeekable');
+    $stream->expects($this->never())->method('tell');
+    $stream->expects($this->never())->method('rewind');
+    $stream->expects($this->never())->method('seek');
+    $stream->expects($this->never())->method('eof');
+    $stream->expects($this->never())->method('read');
+
+    $iterator = $method === 'chunks'
+        ? StreamReader::readChunks($stream, 2)
+        : StreamReader::readLines($stream);
+    Assert::assertInstanceOf(Generator::class, $iterator);
+    unset($iterator);
+})->with(['chunks', 'lines']);
+
 test('consume chunks do not read ahead of the yielded chunk', function (): void {
     $stream = Utils::streamFor('abcdef');
     $iterator = StreamReader::readChunks($stream,2,mode: StreamReadMode::Consume);

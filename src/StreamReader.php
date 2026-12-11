@@ -37,9 +37,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($maxBytes);
         return StreamReadOperations::collect(self::withStream(
             $stream, $mode, false,
-            static function (StreamInterface $stream) use ($maxBytes): \Generator {
-                return self::blocks($stream, $maxBytes, StreamReadOperations::CHUNK_BYTES, false);
-            },
+            self::blocks($stream, $maxBytes, StreamReadOperations::CHUNK_BYTES, false),
         ));
     }
 
@@ -68,22 +66,7 @@ final class StreamReader
         $target = $probeBytes;
         $chunks = self::withStream(
             $stream, $mode, false,
-            static function (StreamInterface $stream) use (&$target): \Generator {
-                $read = 0;
-                while ($read < $target) {
-                    $end = $target;
-                    // The while condition proves the remaining target is positive.
-                    /** @var positive-int $remaining */
-                    $remaining = $end - $read;
-                    foreach (self::blocks($stream, $remaining, StreamReadOperations::CHUNK_BYTES, false) as $chunk) {
-                        $read += strlen($chunk);
-                        yield $chunk;
-                    }
-                    if ($read < $end) {
-                        return;
-                    }
-                }
-            },
+            self::adaptiveBlocks($stream, $target),
         );
 
         $prefix = '';
@@ -125,12 +108,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($length);
         return StreamReadOperations::collect(self::withStream(
             $stream, $mode, true,
-            static function (StreamInterface $stream) use ($offset, $length): \Generator {
-                if (!StreamReadExtent::positionRange($stream, $offset, PHP_INT_SIZE)) {
-                    return;
-                }
-                yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
-            },
+            self::rangeBlocks($stream, $offset, $length),
         ));
     }
 
@@ -143,10 +121,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($length);
         return StreamReadOperations::collect(self::withStream(
             $stream, $mode, true,
-            static function (StreamInterface $stream) use ($length): \Generator {
-                $length = StreamReadExtent::positionTail($stream, $length, PHP_INT_SIZE);
-                yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
-            },
+            self::tailBlocks($stream, $length),
         ));
     }
 
@@ -167,9 +142,7 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($maxBytes);
         return self::withStream(
             $stream, $mode, false,
-            static function (StreamInterface $stream) use ($maxBytes, $chunkSize): \Generator {
-                return self::blocks($stream, $maxBytes, $chunkSize, true);
-            },
+            self::blocks($stream, $maxBytes, $chunkSize, true),
         );
     }
 
@@ -189,10 +162,50 @@ final class StreamReader
         StreamReadOperations::requireNonnegative($maxLineBytes);
         return self::withStream(
             $stream, $mode, false,
-            static function (StreamInterface $stream) use ($maxBytes, $maxLineBytes): \Generator {
-                return self::lines($stream, $maxBytes, $maxLineBytes);
-            },
+            self::lines($stream, $maxBytes, $maxLineBytes),
         );
+    }
+
+    /** @return \Generator<int, string, mixed, void> */
+    private static function adaptiveBlocks(StreamInterface $stream, int &$target): \Generator
+    {
+        $read = 0;
+        while ($read < $target) {
+            $end = $target;
+            // The while condition proves the remaining target is positive.
+            /** @var positive-int $remaining */
+            $remaining = $end - $read;
+            foreach (self::blocks($stream, $remaining, StreamReadOperations::CHUNK_BYTES, false) as $chunk) {
+                $read += strlen($chunk);
+                yield $chunk;
+            }
+            if ($read < $end) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * @param non-negative-int $offset
+     * @param non-negative-int $length
+     * @return \Generator<int, string, mixed, void>
+     */
+    private static function rangeBlocks(StreamInterface $stream, int $offset, int $length): \Generator
+    {
+        if (!StreamReadExtent::positionRange($stream, $offset, PHP_INT_SIZE)) {
+            return;
+        }
+        yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
+    }
+
+    /**
+     * @param non-negative-int $length
+     * @return \Generator<int, string, mixed, void>
+     */
+    private static function tailBlocks(StreamInterface $stream, int $length): \Generator
+    {
+        $length = StreamReadExtent::positionTail($stream, $length, PHP_INT_SIZE);
+        yield from self::blocks($stream, $length, StreamReadOperations::CHUNK_BYTES, false);
     }
 
     /** @param StreamInterface $stream */
