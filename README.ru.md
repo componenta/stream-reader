@@ -28,7 +28,9 @@ foreach (StreamReader::readChunks($stream, mode: StreamReadMode::Consume) as $ch
 }
 ```
 
-## [`StreamReadMode`](src/StreamReadMode.php)
+## `StreamReadMode`
+
+`componenta/resource-stream-reader` объявляет режим чтения, общий для PSR-7 и нативных потоков.
 
 | Режим | Последовательное чтение | Диапазон и конец |
 | --- | --- | --- |

@@ -28,7 +28,9 @@ foreach (StreamReader::readChunks($stream, mode: StreamReadMode::Consume) as $ch
 }
 ```
 
-## [`StreamReadMode`](src/StreamReadMode.php)
+## `StreamReadMode`
+
+`componenta/resource-stream-reader` declares the read mode shared by the PSR-7 and native readers.
 
 | Case | Sequential operations | Range and tail |
 | --- | --- | --- |

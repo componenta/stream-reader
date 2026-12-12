@@ -29,7 +29,8 @@ final class StreamReader
         return StreamReadOperations::collect(self::readChunks($stream, maxBytes: $maxBytes, mode: $mode));
     }
 
-    /** @throws StreamExceptionInterface
+    /** Read up to maxBytes from the position selected by the mode.
+     * @throws StreamExceptionInterface
      *  @throws \InvalidArgumentException
      */
     public static function readPrefix(StreamInterface $stream, int $maxBytes, StreamReadMode $mode = StreamReadMode::Auto): string
@@ -59,43 +60,15 @@ final class StreamReader
         callable $requiresMore,
         StreamReadMode $mode = StreamReadMode::Auto,
     ): string {
-        if ($probeBytes < 1 || $probeBytes > $maxBytes) {
-            throw new \InvalidArgumentException('Probe size must be positive and no greater than the prefix budget.');
-        }
+        StreamReadOperations::requireValidProbeSize($probeBytes, $maxBytes);
 
-        $target = $probeBytes;
+        $targetBytes = $probeBytes;
         $chunks = self::withStream(
             $stream, $mode, false,
-            self::adaptiveBlocks($stream, $target),
+            self::adaptiveBlocks($stream, $targetBytes),
         );
 
-        $prefix = '';
-        foreach ($chunks as $chunk) {
-            $prefix .= $chunk;
-            if (strlen($prefix) === $target && $target < $maxBytes) {
-                try {
-                    // PHPDoc callback return types are not enforced at runtime.
-                    /** @var mixed $decision */
-                    $decision = $requiresMore($prefix);
-                    if (is_int($decision)) {
-                        if ($decision <= $target || $decision > $maxBytes) {
-                            throw new \InvalidArgumentException('Requested prefix must grow within the byte budget.');
-                        }
-                        $target = $decision;
-                    } elseif ($decision === true) {
-                        $target = $maxBytes;
-                    } elseif ($decision !== false) {
-                        throw new \InvalidArgumentException('Prefix decision must be a boolean or integer.');
-                    }
-                } catch (\Throwable $error) {
-                    // Preserve consumer failure if cleanup fails as well.
-                    $chunks->throw($error);
-                    throw $error;
-                }
-            }
-        }
-
-        return $prefix;
+        return StreamReadOperations::collectAdaptivePrefix($chunks, $targetBytes, $maxBytes, $requiresMore);
     }
 
     /** Absolute zero-based range; requires a seekable stream.
@@ -167,11 +140,11 @@ final class StreamReader
     }
 
     /** @return \Generator<int, string, mixed, void> */
-    private static function adaptiveBlocks(StreamInterface $stream, int &$target): \Generator
+    private static function adaptiveBlocks(StreamInterface $stream, int &$targetBytes): \Generator
     {
         $read = 0;
-        while ($read < $target) {
-            $end = $target;
+        while ($read < $targetBytes) {
+            $end = $targetBytes;
             // The while condition proves the remaining target is positive.
             /** @var positive-int $remaining */
             $remaining = $end - $read;
