@@ -42,6 +42,13 @@ trait PsrStreamReadBlocks
         if ($bytes !== '') {
             return $bytes;
         }
+        return self::emptyReadResult($stream);
+    }
+
+    private static function emptyReadResult(StreamInterface $stream): null
+    {
+        // An empty read can change EOF state. Observe it again, rather than
+        // carrying the pre-read state into this validation.
         if (!$stream->eof()) {
             throw new StreamReadException('Stream read made no progress before EOF.');
         }
