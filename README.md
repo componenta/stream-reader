@@ -7,10 +7,10 @@ Bounded, binary-safe reads from caller-owned PSR-7 streams. No stream implementa
 ## Installation
 
 ```sh
-composer require componenta/stream-reader:^1.0
+composer require componenta/stream-reader:^1.2
 ```
 
-Requires PHP 8.4+ within PHP 8.x and `psr/http-message` 2.x.
+Requires PHP 8.4+ within PHP 8.x, `psr/http-message` 2.x and `componenta/resource-stream-reader` 2.x.
 
 ## Quick start
 
@@ -28,7 +28,9 @@ foreach (StreamReader::readChunks($stream, mode: StreamReadMode::Consume) as $ch
 }
 ```
 
-## [`StreamReadMode`](src/StreamReadMode.php)
+## `StreamReadMode`
+
+The shared enum is supplied by [componenta/resource-stream-reader](https://github.com/componenta/resource-stream-reader).
 
 | Case | Sequential operations | Range and tail |
 | --- | --- | --- |

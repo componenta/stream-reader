@@ -7,10 +7,10 @@
 ## Установка
 
 ```sh
-composer require componenta/stream-reader:^1.0
+composer require componenta/stream-reader:^1.2
 ```
 
-Требуется PHP 8.4 или новее в пределах PHP 8.x и `psr/http-message` 2.x.
+Требуются PHP 8.4 или новее в пределах PHP 8.x, `psr/http-message` 2.x и `componenta/resource-stream-reader` 2.x.
 
 ## Быстрый старт
 
@@ -28,7 +28,9 @@ foreach (StreamReader::readChunks($stream, mode: StreamReadMode::Consume) as $ch
 }
 ```
 
-## [`StreamReadMode`](src/StreamReadMode.php)
+## `StreamReadMode`
+
+Общий enum предоставляется пакетом [componenta/resource-stream-reader](https://github.com/componenta/resource-stream-reader).
 
 | Режим | Последовательное чтение | Диапазон и конец |
 | --- | --- | --- |
