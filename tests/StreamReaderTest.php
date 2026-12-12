@@ -292,6 +292,41 @@ test('an empty read that reaches EOF is allowed', function (): void {
     Assert::assertSame('',StreamReader::read($stream));
 });
 
+test('a stream already at EOF is not read again', function (): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(false);
+    $stream->expects($this->once())->method('eof')->willReturn(true);
+    $stream->expects($this->never())->method('read');
+    Assert::assertSame('', StreamReader::read($stream));
+});
+
+test('an EOF query failure after an empty read retains its identity and restores the cursor', function (): void {
+    $cause = new RuntimeException('EOF query failed.');
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(3);
+    $stream->expects($this->once())->method('rewind');
+    $stream->expects($this->once())->method('seek')->with(3);
+    $queries = 0;
+    $stream->expects($this->exactly(2))->method('eof')->willReturnCallback(
+        static function () use (&$queries, $cause): bool {
+            if (++$queries === 1) {
+                return false;
+            }
+            throw $cause;
+        },
+    );
+    $stream->expects($this->once())->method('read')->willReturn('');
+    try {
+        StreamReader::readPrefix($stream, 4);
+        Assert::fail('Expected original EOF query failure.');
+    } catch (RuntimeException $error) {
+        Assert::assertSame($cause, $error);
+    }
+});
+
 test('expected read and seek failures are classified and original causes retained', function (string $method): void {
     $cause = new RuntimeException('native failure');
     $stream = $this->createMock(StreamInterface::class);
