@@ -117,6 +117,21 @@ test('adaptive prefix rejects invalid budgets and preserves nonseekable stream p
 });
 
 
+test('adaptive prefix isolates changes to callback arguments across stages', function (): void {
+    $stream = Utils::streamFor('abcdef');
+    $stream->seek(1);
+    $seen = [];
+    $result = StreamReader::readAdaptivePrefix($stream, 2, 6, static function (string &$probe) use (&$seen): int|bool {
+        $seen[] = $probe;
+        $probe = '';
+        return count($seen) === 1 ? 4 : false;
+    });
+
+    Assert::assertSame(['ab', 'abcd'], $seen);
+    Assert::assertSame('abcd', $result);
+    Assert::assertSame(1, $stream->tell());
+});
+
 test('adaptive prefix supports multiple exact extents and restores position', function (): void {
     $source = 'abcdefghijklm';
     $stream = Utils::streamFor($source);

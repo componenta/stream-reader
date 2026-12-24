@@ -10,7 +10,7 @@
     },
     "require-dev": {
         "guzzlehttp/psr7": "^3.6",
-        "pestphp/pest": "^4.0",
+        "pestphp/pest": "^4.0 || ^5.5",
         "phpbench/phpbench": "^1.7",
         "phpstan/phpstan": "^2.1"
     },
@@ -41,7 +41,8 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "1.2.x-dev"
+            "dev-main": "1.2.x-dev",
+            "dev-dev": "1.2.x-dev"
         }
     }
 }

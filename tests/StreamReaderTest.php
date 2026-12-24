@@ -10,6 +10,7 @@ use Componenta\Stdlib\Exception\StreamSeekException;
 use Componenta\Stdlib\Exception\StreamSizeLimitException;
 use Componenta\Stdlib\StreamReadMode;
 use Componenta\Stdlib\StreamReader;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\NoSeekStream;
 use GuzzleHttp\Psr7\Utils;
 use PHPUnit\Framework\Assert;
@@ -100,19 +101,27 @@ test('tail reads use the reported end and preserve original bytes', function (in
 })->with([0,1,65536,65537,PHP_INT_MAX]);
 
 test('unknown size tail uses SEEK_END and restores the caller position', function (): void {
-    $stream = $this->createMock(StreamInterface::class);
-    $stream->method('isReadable')->willReturn(true);
-    $stream->method('isSeekable')->willReturn(true);
-    $stream->method('getSize')->willReturn(null);
-    $stream->method('tell')->willReturnOnConsecutiveCalls(2, 6);
-    $stream->method('eof')->willReturn(false);
-    $stream->expects($this->once())->method('read')->with(3)->willReturn('def');
-    $calls = [];
-    $stream->expects($this->exactly(3))->method('seek')->willReturnCallback(static function (int $offset, int $whence = SEEK_SET) use (&$calls): void {
-        $calls[] = [$offset, $whence];
-    });
+    $backing = Utils::streamFor('abcdef');
+    $backing->seek(2);
+    $seeks = $reads = [];
+    $stream = FnStream::decorate($backing, [
+        'getSize' => static fn (): null => null,
+        'seek' => static function (int $offset, int $whence = SEEK_SET) use ($backing, &$seeks): void {
+            $seeks[] = [$offset, $whence];
+            $backing->seek($offset, $whence);
+        },
+        'read' => static function (int $length) use ($backing, &$reads): string {
+            $reads[] = $length;
+            return $backing->read($length);
+        },
+    ]);
+
     Assert::assertSame('def', StreamReader::readTail($stream, 3));
-    Assert::assertSame([[0,SEEK_END],[3,SEEK_SET],[2,SEEK_SET]], $calls);
+    Assert::assertSame(2, $stream->tell());
+    // Narrow builds probe the last byte and EOF before trusting the end.
+    $probe = PHP_INT_SIZE === 4 ? [[5, SEEK_SET]] : [];
+    Assert::assertSame([[0, SEEK_END], ...$probe, [3, SEEK_SET], [2, SEEK_SET]], $seeks);
+    Assert::assertSame(PHP_INT_SIZE === 4 ? [2, 3] : [3], $reads);
 });
 
 test('complete reading does not trust stream size metadata', function (): void {
