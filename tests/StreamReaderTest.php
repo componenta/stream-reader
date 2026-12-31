@@ -356,6 +356,40 @@ test('expected read and seek failures are classified and original causes retaine
     }
 })->with(['tell','rewind','read']);
 
+test('a negative saved position prevents a range read before moving the cursor', function (): void {
+    $stream = $this->createMock(StreamInterface::class);
+    $stream->method('isReadable')->willReturn(true);
+    $stream->method('isSeekable')->willReturn(true);
+    $stream->method('tell')->willReturn(-1);
+    $stream->expects($this->never())->method('seek');
+    $stream->expects($this->never())->method('read');
+
+    expect(fn () => StreamReader::readRange($stream, 1, 2))
+        ->toThrow(StreamSeekException::class, 'Stream returned a negative position.');
+});
+
+test('a failed range seek preserves the cause and restores the original position', function (bool $classified): void {
+    $cause = $classified ? new StreamSeekException('Already classified') : new RuntimeException('Seek failed');
+    $backing = Utils::streamFor('abcdef');
+    $backing->seek(1);
+    $stream = FnStream::decorate($backing, [
+        'seek' => static function (int $offset, int $whence = SEEK_SET) use ($backing, $cause): void {
+            $backing->seek($offset, $whence);
+            if ($offset === 3) {
+                throw $cause;
+            }
+        },
+    ]);
+
+    try {
+        StreamReader::readRange($stream, 3, 2);
+        Assert::fail('Expected the range seek to fail.');
+    } catch (StreamSeekException $error) {
+        Assert::assertSame($cause, $classified ? $error : $error->getPrevious());
+        Assert::assertSame(1, $backing->tell());
+    }
+})->with(['native error' => false, 'stream exception' => true]);
+
 test('unexpected state-query failures propagate unchanged and restore when possible', function (string $method): void {
     $cause = new RuntimeException('unexpected state query');
     $stream = $this->createMock(StreamInterface::class);
